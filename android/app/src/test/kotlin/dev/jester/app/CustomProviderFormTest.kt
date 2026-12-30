@@ -21,8 +21,9 @@ class CustomProviderFormTest {
         s.sees("Your own provider")
         s.tap("Add your own provider")
         s.sees("Add a custom OpenAI-compatible provider")
-        s.sees("e.g. Token Harbor")
-        s.sees("https://api.example.com/v1")
+        s.sees("Name")
+        s.sees("Base URL")
+        s.sees("API key (optional)")
         s.sees("Save provider")
         s.picture("custom-provider-form")
     }
