@@ -148,10 +148,12 @@ class CatalogueTest {
                             "pricing" to mapOf("prompt" to "0", "completion" to "0")),
                         mapOf("id" to "mystery-1"),
                         mapOf("id" to "free-1:free"),
+                        mapOf("id" to "vision-1", "name" to "Vision One again"),   // listed twice: one row
                         mapOf("id" to "embed-1"),
                         mapOf("id" to "whisper-1"),
                     ))))
                     "/free/models" -> MockResponse().setBody("""{"data":[{"id":"local-chat"}]}""")
+                    "/empty/models" -> MockResponse().setBody("""{"data":[]}""")
                     else -> MockResponse().setBody("""{"data":[]}""")   // OpenRouter's lists, empty here
                 }
             }
@@ -163,7 +165,8 @@ class CatalogueTest {
                 "openrouter" to mapOf("base_url" to url("/v1")),
                 "custom-token-harbor" to mapOf("label" to "Token Harbor", "kind" to "openai",
                     "base_url" to url("/harbor"), "key_env" to "JESTER_TOKEN_HARBOR_API_KEY"),
-                "custom-free-server" to mapOf("label" to "Free Server", "kind" to "openai", "base_url" to url("/free")))),
+                "custom-free-server" to mapOf("label" to "Free Server", "kind" to "openai", "base_url" to url("/free")),
+                "custom-empty" to mapOf("label" to "Empty", "kind" to "openai", "base_url" to url("/empty")))),
                 keys = { if (it == "JESTER_TOKEN_HARBOR_API_KEY") "fake-key" else null })
             val got = Catalogue.load(cfg, OkHttpClient())
             assertTrue(got.problems.isEmpty(), got.problems.toString())
@@ -191,7 +194,8 @@ class CatalogueTest {
 
             val keyless = got["custom-free-server:local-chat"]!!
             assertEquals("Free Server", keyless.maker)
-            assertFalse(CatList(got.models).lacks(cfg))
+            assertEquals(1, got.models.count { it.ref == "custom-token-harbor:vision-1" })
+            assertFalse(got.lacks(cfg))   // the empty provider answered; no endless reload
 
             val harbor = seen.single { it.requestUrl!!.encodedPath == "/harbor/models" }
             assertEquals("Bearer fake-key", harbor.getHeader("Authorization"))
