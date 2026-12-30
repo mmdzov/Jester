@@ -69,7 +69,8 @@ object CustomProviders {
 
     /** The name to show for a provider: the label you gave yours, else null (the caller knows the rest). */
     fun label(pid: String, provider: Map<String, Any?>?): String? =
-        provider?.str("label")?.let { cleanName(it) }?.ifEmpty { null }
+        if (!isCustom(pid)) null   // a built-in provider keeps its own name, whatever entry is at hand
+        else provider?.str("label")?.let { cleanName(it) }?.ifEmpty { null }
 
     /**
      * The base URL tidied up: no trailing slash, and a pasted `…/chat/completions` cut back to the base.
