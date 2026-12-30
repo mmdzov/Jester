@@ -221,7 +221,7 @@ object KeyCheck {
         "openai" to "OpenAI", "anthropic" to "Anthropic", "deepseek" to "DeepSeek")
 
     fun name(pid: String): String = NAMES[pid] ?: if (CustomProviders.isCustom(pid))
-        pid.removePrefix(CustomProviders.PREFIX).replace('-', ' ').replaceFirstChar { it.uppercase() }
+        pid.removePrefix(CustomProviders.PREFIX).split('-').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
         else pid.replaceFirstChar { it.uppercase() }
 
     /** The name to show, with the provider's own entry at hand: your label for a provider you added. */

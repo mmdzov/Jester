@@ -25,6 +25,7 @@ class BesideTest {
         private val t0 = System.nanoTime()
         private fun note(what: String) = synchronized(asked) { asked += what to (System.nanoTime() - t0) / 1e9 }
         fun at(what: String) = synchronized(asked) { asked.filter { it.first == what }.map { it.second } }
+        fun snapshot() = synchronized(asked) { asked.toList() }   // reading it bare races the threads still writing
         override val streams get() = true
         override fun doComplete(req: ModelRequest) = error("streams only")
         override fun stream(req: ModelRequest, onDelta: (String) -> Unit): ModelResponse {
@@ -63,8 +64,8 @@ class BesideTest {
         val r = s.agent.run("write a mail")
         assertTrue(r.success); assertEquals(1, r.chooserSteps); assertEquals("compose", s.dev.current)
         val p = s.line.at("planner")
-        assertTrue(abs(s.line.at("clicker")[0] - p[1]) < 0.1, "${s.line.asked}")
-        assertTrue(p[2] - p[1] < 0.45, "${s.line.asked}")          // nobody waited for the planner's own answer
+        assertTrue(abs(s.line.at("clicker")[0] - p[1]) < 0.1, "${s.line.snapshot()}")
+        assertTrue(p[2] - p[1] < 0.45, "${s.line.snapshot()}")          // nobody waited for the planner's own answer
         Thread.sleep(700)
         assertEquals(3, s.line.finished.get())                        // it was let finish, so what it cost is known
         assertEquals(0.0032, s.router.usage.costUsd, 1e-9)
@@ -75,7 +76,7 @@ class BesideTest {
         val r = s.agent.run("write a mail")
         assertTrue(r.success); assertEquals(0, r.chooserSteps); assertEquals("compose", s.dev.current)
         val p = s.line.at("planner")
-        assertTrue(p[2] - p[1] < 0.6, "${s.line.asked}")             // one after the other: 0.3 + 0.4 + 0.3
+        assertTrue(p[2] - p[1] < 0.6, "${s.line.snapshot()}")             // one after the other: 0.3 + 0.4 + 0.3
     }
 
     @Test fun `a planner that begins first goes on`() {
@@ -100,7 +101,7 @@ class BesideTest {
             emptyMap<String, Any?>() to "openrouter:some/model:free")) {
             val s = setup(listOf(0L to open, 0L to done), listOf(200L to pick("e1"), 0L to pick("other")), planner, model)
             s.agent.run("write a mail")
-            assertEquals(listOf("planner", "clicker", "clicker", "planner"), s.line.asked.map { it.first }.take(4))
+            assertEquals(listOf("planner", "clicker", "clicker", "planner"), s.line.snapshot().map { it.first }.take(4))
         }
     }
 }
