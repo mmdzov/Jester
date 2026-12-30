@@ -66,7 +66,7 @@ android {
     lint { abortOnError = false }
     testOptions { unitTests {
         isIncludeAndroidResources = true
-        all { it.forkEvery = 1 }  // see Screen.kt
+        all { it.forkEvery = 1; it.testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }  // see Screen.kt
     } }
 }
 

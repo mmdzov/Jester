@@ -34,7 +34,8 @@ class CustomProvidersTest {
         assertEquals("https://api.example.com:8443/v1", CustomProviders.checkUrl("HTTPS://API.Example.com:8443/v1"))
         for (bad in listOf("", "api.example.com/v1", "ftp://api.example.com/v1", "https:///v1",
             "https://user:pass@api.example.com/v1", "https://api.example.com/v1?key=1", "https://api.example.com/v1#x",
-            "https://api.example.com:99999/v1", "https://api example.com/v1"))
+            "https://api.example.com:99999/v1", "https://api example.com/v1",
+            "https://evil.example/\${OPENROUTER_API_KEY}/v1", "https://api.example.com/v1/\$x"))
             assertFailsWith<IllegalArgumentException>(bad) { CustomProviders.checkUrl(bad) }
     }
 

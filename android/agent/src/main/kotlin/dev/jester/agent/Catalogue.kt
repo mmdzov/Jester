@@ -36,14 +36,15 @@ data class CatView(val tab: String = "all", val chips: Set<String> = setOf("sees
 class CatShown(val models: List<CatModel>, val counts: Map<String, Int>, val hidden: Int, val drop: String, val dropGives: Int, val note: String)
 
 /** Every model you could use. [problems]: provider -> why its list couldn't be loaded. */
-class CatList(val models: List<CatModel> = emptyList(), val fetchedAt: Long = 0, val problems: Map<String, String> = emptyMap()) {
+class CatList(val models: List<CatModel> = emptyList(), val fetchedAt: Long = 0, val problems: Map<String, String> = emptyMap(),
+              val empty: Set<String> = emptySet()) {   // answered, but with no usable models: not a reason to reload
     private val byRef by lazy { models.associateBy { it.ref } }
     operator fun get(ref: String): CatModel? = byRef[ref]
     fun stale(now: Long = System.currentTimeMillis()) = now - fetchedAt >= 24 * 3600_000L
 
     /** A key or a server was added since: its models aren't in the list yet. */
     fun lacks(cfg: AgentConfig, localServer: Boolean = false): Boolean =
-        (Catalogue.others(cfg) + if (localServer) listOf("ollama") else emptyList()).any { pid -> pid !in problems && models.none { it.provider == pid } }
+        (Catalogue.others(cfg) + if (localServer) listOf("ollama") else emptyList()).any { pid -> pid !in problems && pid !in empty && models.none { it.provider == pid } }
 }
 
 /**
@@ -217,17 +218,23 @@ object Catalogue {
         val jobs = linkedMapOf<String, () -> List<CatModel>>("openrouter" to { openRouter(client, cfg.providers["openrouter"]?.str("base_url").orEmpty().ifEmpty { Picks.BASE_URL }.trimEnd('/')) })
         if (localServer) jobs["ollama"] = { local(cfg, client) }
         for (pid in others(cfg)) jobs[pid] = { provider(cfg, pid, client) }
-        for ((pid, job) in jobs) try { found += job() } catch (e: Exception) {
+        val empty = linkedSetOf<String>()
+        for ((pid, job) in jobs) try {
+            val rows = job()
+            if (rows.isEmpty()) empty += pid
+            found += rows
+        } catch (e: Exception) {
             problems[pid] = when { e !is Refused -> "not reachable"; e.code == 401 || e.code == 403 -> "the key was refused"; else -> "error ${e.code}" }
             found += old.models.filter { it.provider == pid }
         }
-        return CatList(found, if ("openrouter" in problems) old.fetchedAt else now, problems)      // still old: try again next time
+        // One row per model, however often a provider lists it: the picker keys rows by ref.
+        return CatList(found.distinctBy { it.ref }, if ("openrouter" in problems) old.fetchedAt else now, problems, empty)      // still old: try again next time
     }
 
     // ------------------------------------------------------------------ on the phone's disk
 
     fun save(list: CatList, file: File) {
-        val doc = mapOf("version" to VERSION, "fetched_at" to list.fetchedAt, "models" to list.models.map { m -> linkedMapOf(
+        val doc = mapOf("version" to VERSION, "fetched_at" to list.fetchedAt, "empty" to list.empty.toList(), "models" to list.models.map { m -> linkedMapOf(
             "provider" to m.provider, "id" to m.id, "name" to m.name, "maker" to m.maker, "kind" to m.kind, "description" to m.description.take(600),
             "created" to m.created, "context" to m.context, "expires" to m.expires, "price_in" to m.priceIn, "price_out" to m.priceOut,
             "price_request" to m.priceRequest, "varies" to m.varies, "free" to m.free, "open" to m.open, "hf_id" to m.hfId, "vision" to m.vision,
@@ -244,7 +251,8 @@ object Catalogue {
             CatModel(m.str("provider"), m.str("id"), m.str("name"), m.str("maker"), m.str("kind"), m.str("description"), m.num("created")?.toLong() ?: 0,
                 m.num("context")?.toLong(), m.str("expires"), m.num("price_in"), m.num("price_out"), m.num("price_request") ?: 0.0, m.bool("varies"),
                 m.bool("free"), m.bool("open"), m.str("hf_id"), m.bool("vision"), m.bool("json"), m.map("reasoning"), m.num("intelligence"),
-                m.map("ranks").mapNotNull { (k, v) -> (v as? Number)?.let { k to it.toInt() } }.toMap(), m.bool("local")) }, doc.num("fetched_at")!!.toLong())
+                m.map("ranks").mapNotNull { (k, v) -> (v as? Number)?.let { k to it.toInt() } }.toMap(), m.bool("local")) },
+            doc.num("fetched_at")!!.toLong(), empty = doc.list("empty").mapNotNull { it as? String }.toSet())
     } catch (_: Exception) { CatList() }
 
     // ------------------------------------------------------------------ figures

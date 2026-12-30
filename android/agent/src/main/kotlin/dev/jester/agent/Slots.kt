@@ -248,6 +248,11 @@ object KeyCheck {
             Result(it.ok, if (!it.ok) it.error else if (it.hasCredits) "Key works." else "Key works. No credits: only free models will run.",
                 !it.ok && "rejected" in it.error) }
         if (base.isEmpty() || "$" in base) return Result(false, "This provider can't be tested from the phone.")
+        return try { ask(pid, key, client, p, shown, base) }
+        catch (e: Exception) { Result(false, "Couldn't reach $shown (${e.javaClass.simpleName}).") }
+    }
+
+    private fun ask(pid: String, key: String, client: OkHttpClient, p: Map<String, Any?>, shown: String, base: String): Result {
         val b = Request.Builder()
         p.map("headers").forEach { (k, v) -> b.header(k, v.toString()) }
         when {
@@ -258,17 +263,15 @@ object KeyCheck {
             // A provider of your own may need no key: then no Authorization is sent at all, not an empty one.
             else -> b.url("$base/models").also { if (key.isNotEmpty()) it.header("Authorization", "Bearer $key") }
         }
-        return try {
-            client.newCall(b.build()).execute().use { r ->
-                when {
-                    r.code in listOf(401, 403) || (pid == "gemini" && r.code == 400) ->
-                        Result(false, if (key.isEmpty()) "$shown refused the request; it may need a key." else "$shown refused this key.", true)
-                    r.isSuccessful || (pid == "sarvam" && r.code in listOf(400, 422)) ->
-                        Result(true, if (key.isEmpty()) "$shown answered." else "Key works.")
-                    r.code == 402 -> Result(true, "Key works, but the account has no credits.")
-                    else -> Result(false, "$shown answered ${r.code}; try again later.")
-                }
+        return client.newCall(b.build()).execute().use { r ->
+            when {
+                r.code in listOf(401, 403) || (pid == "gemini" && r.code == 400) ->
+                    Result(false, if (key.isEmpty()) "$shown refused the request; it may need a key." else "$shown refused this key.", true)
+                r.isSuccessful || (pid == "sarvam" && r.code in listOf(400, 422)) ->
+                    Result(true, if (key.isEmpty()) "$shown answered." else "Key works.")
+                r.code == 402 -> Result(true, "Key works, but the account has no credits.")
+                else -> Result(false, "$shown answered ${r.code}; try again later.")
             }
-        } catch (e: Exception) { Result(false, "Couldn't reach $shown (${e.javaClass.simpleName}).") }
+        }
     }
 }

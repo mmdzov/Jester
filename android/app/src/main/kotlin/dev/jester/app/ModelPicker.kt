@@ -252,6 +252,7 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             val base = CustomProviders.checkUrl(url)
             val id = editing?.id ?: CustomProviders.newId(clean, mine.map { it.id }.toSet())
             val typed = key.trim()
+            if (typed.any { it.isWhitespace() }) throw IllegalArgumentException("That key has spaces or line breaks in it; paste it again as one line.")
             val effective = when {
                 typed.isNotEmpty() -> typed
                 editing != null && !removeKey -> keys.get(editing.keyEnv) ?: ""
@@ -269,11 +270,13 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             message = (e.message ?: "That provider can't be saved.") to true; return
         }
         val (want, id) = candidate
+        val form = formFor
         busy = true
         scope.launch {
             val probe = CustomProvider(id, want.name, want.url, want.key.isNotEmpty())
             val r = withContext(Dispatchers.IO) { KeyCheck.test(id, want.key, http, mapOf(id to probe.configMap())) }
             busy = false
+            if (formFor != form) return@launch   // the form moved on while checking; don't save behind the user's back
             when {
                 r.ok -> save(want)
                 r.refused -> message = "${r.text} It wasn't saved." to true
@@ -296,7 +299,7 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             Text(if (provider.hasKey) keys.hint(provider.keyEnv)?.let { "key saved ($it)" } ?: "key missing" else "no key",
                 fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row {
-                TextButton(onClick = {
+                TextButton(enabled = !busy, onClick = {
                     results = results - provider.id
                     scope.launch {
                         val r = withContext(Dispatchers.IO) {
@@ -304,31 +307,31 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
                         results = results + (provider.id to r)
                     }
                 }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Test ${provider.label}" }) { Text("Test") }
-                TextButton(onClick = { openForm(provider) },
+                TextButton(enabled = !busy, onClick = { openForm(provider) },
                     Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Edit ${provider.label}" }) { Text("Edit") }
-                TextButton(onClick = { removing = provider },
+                TextButton(enabled = !busy, onClick = { removing = provider },
                     Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove ${provider.label}" }) { Text("Remove") }
             }
             results[provider.id]?.let { Text(it.text, fontSize = 13.sp, color = if (it.ok) JColors.ok else MaterialTheme.colorScheme.error) }
         }
     }
     if (formFor == null) {
-        Button(onClick = { openForm(null) },
+        Button(enabled = !busy, onClick = { openForm(null) },
             Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add your own provider" }) { Text("Add your own provider") }
     } else {
         Spacer(Modifier.height(8.dp))
         Text(if (editing == null) "Add a custom OpenAI-compatible provider" else "Edit ${editing.label}",
             fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        OutlinedTextField(name, { name = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        OutlinedTextField(name, { name = it; pending = null }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth()
             .semantics { contentDescription = "Provider name" },
             label = { Text("Name") }, placeholder = { Text("e.g. Token Harbor") })
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(url, { url = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        OutlinedTextField(url, { url = it; pending = null }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth()
             .semantics { contentDescription = "Provider base URL" },
             label = { Text("Base URL") }, placeholder = { Text("https://api.example.com/v1") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(key, { key = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+        OutlinedTextField(key, { key = it; pending = null }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth()
             .semantics { contentDescription = "Provider API key" },
             label = { Text("API key (optional)") }, visualTransformation = PasswordVisualTransformation(),
             placeholder = { Text(if (editing?.hasKey == true) "Leave blank to keep the saved key" else "Paste the key, if it needs one") })
@@ -342,9 +345,9 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             Button(enabled = !busy, onClick = { checkAndSave() }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(if (busy) "Checking…" else if (editing == null) "Save provider" else "Save changes") }
             pending?.let { want ->
-                TextButton(onClick = { save(want, anyway = true) }, Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
+                TextButton(enabled = !busy, onClick = { save(want, anyway = true) }, Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
             }
-            TextButton(onClick = { formFor = null; key = ""; pending = null; message = null },
+            TextButton(enabled = !busy, onClick = { formFor = null; key = ""; pending = null; message = null },
                 Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
         }
     }

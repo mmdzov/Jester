@@ -132,6 +132,11 @@ class Prefs(context: Context) {
             hasKey = when { newKey == null -> old.hasKey; newKey.isBlank() -> false; else -> true })
         when { newKey == null -> Unit; newKey.isBlank() -> keys.remove(old.keyEnv); else -> keys.set(old.keyEnv, newKey) }
         saveCustomProviders(mine.map { if (it.id == id) provider else it })
+        if (provider.baseUrl != old.baseUrl) {
+            // A different service behind the same id: what was remembered about the old one's models no longer holds.
+            p.edit().putString("model_facts", Json.write(kept.filterKeys { !it.startsWith("$id:") })).apply()
+            points = points.filterKeys { !it.startsWith("$id:") }
+        }
         return provider
     }
 

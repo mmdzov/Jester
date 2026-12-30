@@ -69,6 +69,7 @@ class SettingsPagesTest {
     }
 
     private fun words() = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+    private fun descriptions() = nodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
     private fun tap(label: String) {
         val all = nodes()
         val at = all.first { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } || label in n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
@@ -94,9 +95,11 @@ class SettingsPagesTest {
         assertTrue("Your own provider" in words())
         tap("Add your own provider")
         settle(1000)
-        val w = words()
-        for (label in listOf("Add a custom OpenAI-compatible provider", "Name", "Base URL", "API key (optional)", "Save provider"))
+        val w = words(); val d = descriptions()
+        for (label in listOf("Add a custom OpenAI-compatible provider", "Save provider"))
             assertTrue("$label not in $w", label in w)
+        for (label in listOf("Provider name", "Provider base URL", "Provider API key"))
+            assertTrue("$label not in $d", label in d)
     }
 
     @Test fun aTapSavesAndResetPutsItBack() {

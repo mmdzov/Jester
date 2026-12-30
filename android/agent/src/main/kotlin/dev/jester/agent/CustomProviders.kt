@@ -78,6 +78,9 @@ object CustomProviders {
      * over plain http to the open internet the key would travel unprotected.
      */
     fun checkUrl(url: String): String {
+        // No ${'$'}{...} placeholders: the agent expands those from the key store, so an address must never carry one.
+        if (url.any { it == '$' || it == '{' || it == '}' })
+            throw IllegalArgumentException("The base URL must look like https://api.example.com/v1")
         var u = url.trim()
         while (true) {
             val cut = u.trimEnd('/').removeSuffix("/chat/completions").trimEnd('/')
