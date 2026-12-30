@@ -306,18 +306,18 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
                             KeyCheck.test(provider.id, keys.get(provider.keyEnv) ?: "", http, mapOf(provider.id to provider.configMap())) }
                         results = results + (provider.id to r)
                     }
-                }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Test ${provider.label}" }) { Text("Test") }
+                }, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Test ${provider.label}" }) { Text("Test") }
                 TextButton(enabled = !busy, onClick = { openForm(provider) },
-                    Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Edit ${provider.label}" }) { Text("Edit") }
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Edit ${provider.label}" }) { Text("Edit") }
                 TextButton(enabled = !busy, onClick = { removing = provider },
-                    Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove ${provider.label}" }) { Text("Remove") }
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove ${provider.label}" }) { Text("Remove") }
             }
             results[provider.id]?.let { Text(it.text, fontSize = 13.sp, color = if (it.ok) JColors.ok else MaterialTheme.colorScheme.error) }
         }
     }
     if (formFor == null) {
         Button(enabled = !busy, onClick = { openForm(null) },
-            Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add your own provider" }) { Text("Add your own provider") }
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add your own provider" }) { Text("Add your own provider") }
     } else {
         Spacer(Modifier.height(8.dp))
         Text(if (editing == null) "Add a custom OpenAI-compatible provider" else "Edit ${editing.label}",
@@ -345,10 +345,10 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             Button(enabled = !busy, onClick = { checkAndSave() }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(if (busy) "Checking…" else if (editing == null) "Save provider" else "Save changes") }
             pending?.let { want ->
-                TextButton(enabled = !busy, onClick = { save(want, anyway = true) }, Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
+                TextButton(enabled = !busy, onClick = { save(want, anyway = true) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
             }
             TextButton(enabled = !busy, onClick = { formFor = null; key = ""; pending = null; message = null },
-                Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
         }
     }
     message?.let { (text, error) ->
