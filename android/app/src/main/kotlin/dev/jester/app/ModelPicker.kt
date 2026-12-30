@@ -339,7 +339,7 @@ private fun CustomProvidersSection(onChange: () -> Unit) {
             Text("Remove the saved key", fontSize = 14.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = !busy, onClick = { checkAndSave() }, Modifier.heightIn(min = 48.dp)) {
+            Button(enabled = !busy, onClick = { checkAndSave() }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(if (busy) "Checking…" else if (editing == null) "Save provider" else "Save changes") }
             pending?.let { want ->
                 TextButton(onClick = { save(want, anyway = true) }, Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
