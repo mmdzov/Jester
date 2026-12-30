@@ -8,11 +8,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -31,11 +34,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jester.agent.CloudSpeech
+import dev.jester.agent.CustomProvider
+import dev.jester.agent.CustomProviders
 import dev.jester.agent.KeyCheck
 import dev.jester.agent.Picks
 import dev.jester.agent.Redact
@@ -119,7 +127,9 @@ fun KeyAndModels(onChange: () -> Unit = {}) {
             }
         }) { Text(pid?.let { "Save as ${KeyCheck.name(it)} key" } ?: "Save key") }
         Spacer(Modifier.width(12.dp))
-        val hint = if (value.isNotEmpty() && pid == null) "This key's start doesn't say whose it is. Add it to its provider in Settings, under Providers." to true else message
+        val hint = if (value.isNotEmpty() && pid == null)
+            "This key's start doesn't say whose it is. If it is from your own provider, add that provider in Settings → Providers, under “Your own provider”, and paste the key there." to true
+            else message
         hint?.let { (t, err) -> Text(t, fontSize = 13.sp, color = if (err) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary) }
     }
     if (keys.has("OPENROUTER_API_KEY")) ModelPicker(keyVersion, onChange)
@@ -137,7 +147,8 @@ fun Providers(onChange: () -> Unit) {
     var removing by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<Map<String, KeyCheck.Result>>(emptyMap()) }
     var refresh by remember { mutableIntStateOf(0) }
-    fun changed() { refresh++; onChange() }
+    // A key or a provider changed: the model list on the phone no longer says what you can use.
+    fun changed() { refresh++; ModelLists.forget(); onChange() }
     val more = Spec.catalog().map("providers").filter { (pid, p) -> pid !in KeyCheck.NAMES && p.asMap()?.get("key_env") != null }.keys
 
     key(refresh) {
@@ -163,6 +174,7 @@ fun Providers(onChange: () -> Unit) {
             }
         }
     }
+    CustomProvidersSection { changed() }
     editing?.let { pid ->
         var v by remember(pid) { mutableStateOf("") }
         val other = KeyCheck.guess(v.trim())?.takeIf { it != pid }
@@ -182,6 +194,172 @@ fun Providers(onChange: () -> Unit) {
         AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove the ${KeyCheck.name(pid)} key?") },
             text = { Text(uses.joinToString("\n").ifEmpty { "No job uses it right now." }) },
             confirmButton = { TextButton(onClick = { keys.remove(keyEnv(pid)); results = results - pid; removing = null; changed() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } })
+    }
+}
+
+/** What the form is about to save, kept while "Save anyway" is on offer. [newKey]: null keeps the saved key. */
+private class PendingCustom(val id: String, val name: String, val url: String, val key: String, val newKey: String?)
+
+/**
+ * Your own OpenAI-compatible providers: any service or server, named by you, with its key encrypted like the
+ * others and sent only to it. Saving asks it for its model list first; a refused key is never saved, and one
+ * that can't be reached can be saved anyway, because the phone may simply be offline.
+ */
+@Composable
+private fun CustomProvidersSection(onChange: () -> Unit) {
+    val app = JesterApp.instance
+    val prefs = app.prefs
+    val keys = app.keys
+    val scope = rememberCoroutineScope()
+    var mine by remember { mutableStateOf(prefs.customProviders()) }
+    var formFor by remember { mutableStateOf<String?>(null) }   // "" adds one, an id edits it, null: no form
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
+    var removeKey by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }   // text, isError
+    var results by remember { mutableStateOf<Map<String, KeyCheck.Result>>(emptyMap()) }
+    var removing by remember { mutableStateOf<CustomProvider?>(null) }
+    var pending by remember { mutableStateOf<PendingCustom?>(null) }
+    val editing = mine.firstOrNull { it.id == formFor }
+
+    fun changed(text: String) {
+        mine = prefs.customProviders(); formFor = null; key = ""; pending = null
+        message = text to false; onChange()
+        scope.launch { ModelLists.load() }   // its models, without waiting for the Models page
+    }
+
+    fun save(candidate: PendingCustom, anyway: Boolean = false) {
+        try {
+            val saved = if (candidate.id.isEmpty()) prefs.addCustomProvider(candidate.name, candidate.url, candidate.key, keys)
+                else prefs.updateCustomProvider(candidate.id, candidate.name, candidate.url, candidate.newKey, keys)
+            results = results - saved.id
+            changed(when {
+                candidate.id.isNotEmpty() -> "${saved.label} saved. Its models are loaded again in Settings → Models."
+                anyway -> "${saved.label} added without a successful test. Next: pick its models in Settings → Models."
+                else -> "${saved.label} added. Next: pick its models in Settings → Models — give the planner, or another job, one of them."
+            })
+        } catch (e: IllegalArgumentException) { message = (e.message ?: "That provider can't be saved.") to true }
+    }
+
+    fun checkAndSave() {
+        if (busy) return
+        val candidate = try {
+            val clean = CustomProviders.cleanName(name)
+            if (clean.isEmpty()) throw IllegalArgumentException("Give the provider a name.")
+            val base = CustomProviders.checkUrl(url)
+            val id = editing?.id ?: CustomProviders.newId(clean, mine.map { it.id }.toSet())
+            val typed = key.trim()
+            val effective = when {
+                typed.isNotEmpty() -> typed
+                editing != null && !removeKey -> keys.get(editing.keyEnv) ?: ""
+                else -> ""
+            }
+            val newKey = when {
+                typed.isNotEmpty() -> typed
+                editing != null && removeKey -> ""
+                editing == null -> ""
+                else -> null   // blank in the form keeps the saved key
+            }
+            pending = null; message = "Checking $clean…" to false
+            PendingCustom(editing?.id ?: "", clean, base, effective, newKey) to id
+        } catch (e: IllegalArgumentException) {
+            message = (e.message ?: "That provider can't be saved.") to true; return
+        }
+        val (want, id) = candidate
+        busy = true
+        scope.launch {
+            val probe = CustomProvider(id, want.name, want.url, want.key.isNotEmpty())
+            val r = withContext(Dispatchers.IO) { KeyCheck.test(id, want.key, http, mapOf(id to probe.configMap())) }
+            busy = false
+            when {
+                r.ok -> save(want)
+                r.refused -> message = "${r.text} It wasn't saved." to true
+                else -> { pending = want; message = r.text to true }
+            }
+        }
+    }
+
+    fun openForm(provider: CustomProvider?) {
+        formFor = provider?.id ?: ""; name = provider?.label ?: ""; url = provider?.baseUrl ?: ""
+        key = ""; removeKey = false; pending = null; message = null
+    }
+
+    Section("Your own provider")
+    Note("Any service or server with an OpenAI-compatible API. Its key is encrypted like the others and only ever sent to it.")
+    mine.forEach { provider ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Text(provider.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(provider.baseUrl, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (provider.hasKey) keys.hint(provider.keyEnv)?.let { "key saved ($it)" } ?: "key missing" else "no key",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row {
+                TextButton(onClick = {
+                    results = results - provider.id
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            KeyCheck.test(provider.id, keys.get(provider.keyEnv) ?: "", http, mapOf(provider.id to provider.configMap())) }
+                        results = results + (provider.id to r)
+                    }
+                }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Test ${provider.label}" }) { Text("Test") }
+                TextButton(onClick = { openForm(provider) },
+                    Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Edit ${provider.label}" }) { Text("Edit") }
+                TextButton(onClick = { removing = provider },
+                    Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove ${provider.label}" }) { Text("Remove") }
+            }
+            results[provider.id]?.let { Text(it.text, fontSize = 13.sp, color = if (it.ok) JColors.ok else MaterialTheme.colorScheme.error) }
+        }
+    }
+    if (formFor == null) {
+        Button(onClick = { openForm(null) },
+            Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add your own provider" }) { Text("Add your own provider") }
+    } else {
+        Spacer(Modifier.height(8.dp))
+        Text(if (editing == null) "Add a custom OpenAI-compatible provider" else "Edit ${editing.label}",
+            fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        OutlinedTextField(name, { name = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = "Provider name" },
+            label = { Text("Name") }, placeholder = { Text("e.g. Token Harbor") })
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(url, { url = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = "Provider base URL" },
+            label = { Text("Base URL") }, placeholder = { Text("https://api.example.com/v1") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(key, { key = it; pending = null }, singleLine = true, modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = "Provider API key" },
+            label = { Text("API key (optional)") }, visualTransformation = PasswordVisualTransformation(),
+            placeholder = { Text(if (editing?.hasKey == true) "Leave blank to keep the saved key" else "Paste the key, if it needs one") })
+        if (editing != null && editing.hasKey) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable { removeKey = !removeKey; pending = null }
+            .semantics { contentDescription = "Remove the saved ${editing.label} key" }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(removeKey, { removeKey = it; pending = null })
+            Text("Remove the saved key", fontSize = 14.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = !busy, onClick = { checkAndSave() }, Modifier.heightIn(min = 48.dp)) {
+                Text(if (busy) "Checking…" else if (editing == null) "Save provider" else "Save changes") }
+            pending?.let { want ->
+                TextButton(onClick = { save(want, anyway = true) }, Modifier.heightIn(min = 48.dp)) { Text("Save anyway") }
+            }
+            TextButton(onClick = { formFor = null; key = ""; pending = null; message = null },
+                Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+        }
+    }
+    message?.let { (text, error) ->
+        Text(text, Modifier.padding(top = 6.dp), fontSize = 13.sp,
+            color = if (error) MaterialTheme.colorScheme.error else JColors.ok)
+    }
+    removing?.let { provider ->
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove ${provider.label}?") },
+            text = { Text("Jobs using its models will lose them and fall back to their next model or the preset. Its key is deleted too.") },
+            confirmButton = { TextButton(onClick = {
+                prefs.removeCustomProvider(provider.id, keys)
+                results = results - provider.id; removing = null
+                changed("${provider.label} removed.")
+            }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } })
     }
 }

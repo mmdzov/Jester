@@ -89,6 +89,15 @@ class SettingsPagesTest {
         }
     }
 
+    @Test fun yourOwnProviderCanBeAddedFromProviders() {
+        show("providers") { SettingsScreen(start = "providers") {} }
+        assertTrue("Your own provider" in words())
+        tap("Add your own provider")
+        val w = words()
+        for (label in listOf("Add a custom OpenAI-compatible provider", "Name", "Base URL", "API key (optional)", "Save provider"))
+            assertTrue(label, label in w)
+    }
+
     @Test fun aTapSavesAndResetPutsItBack() {
         show("b") { SettingsScreen(start = "behaviour") {} }
         tap("More: Steps per task")

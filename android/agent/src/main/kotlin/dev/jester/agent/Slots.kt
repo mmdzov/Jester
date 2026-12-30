@@ -33,7 +33,8 @@ object Slots {
             if (':' !in ref) return "Unable to verify all providers. Check your model choices."
             when (val provider = ref.substringBefore(':').trim()) {
                 "ollama" -> "your configured server"
-                else -> KeyCheck.NAMES[provider] ?: "another provider"
+                // Your own provider is named by the label you gave it, never by its address or its raw id.
+                else -> CustomProviders.label(provider, cfg.providers[provider]) ?: KeyCheck.NAMES[provider] ?: "another provider"
             }
         }.distinct()
         return labels.joinToString(", ").ifEmpty { "No screen models configured" }
@@ -219,7 +220,12 @@ object KeyCheck {
     val NAMES = linkedMapOf("openrouter" to "OpenRouter", "sarvam" to "Sarvam", "gemini" to "Google Gemini", "groq" to "Groq",
         "openai" to "OpenAI", "anthropic" to "Anthropic", "deepseek" to "DeepSeek")
 
-    fun name(pid: String) = NAMES[pid] ?: pid.replaceFirstChar { it.uppercase() }
+    fun name(pid: String): String = NAMES[pid] ?: if (CustomProviders.isCustom(pid))
+        pid.removePrefix(CustomProviders.PREFIX).replace('-', ' ').replaceFirstChar { it.uppercase() }
+        else pid.replaceFirstChar { it.uppercase() }
+
+    /** The name to show, with the provider's own entry at hand: your label for a provider you added. */
+    fun name(pid: String, provider: Map<String, Any?>?): String = CustomProviders.label(pid, provider) ?: name(pid)
 
     /** A guess from the prefix, only where the prefix belongs to one provider. The user confirms it. */
     fun guess(v: String): String? = when {
@@ -230,32 +236,39 @@ object KeyCheck {
         else -> null
     }
 
-    class Result(val ok: Boolean, val text: String)
+    /** [refused]: the provider itself said the key is wrong, as opposed to not being reachable at all. */
+    class Result(val ok: Boolean, val text: String, val refused: Boolean = false)
 
     /** Ask the provider, and only that provider, whether a key works. Free: a list, or a request it can only refuse. */
     fun test(pid: String, key: String, client: OkHttpClient, providers: Map<String, Any?> = Spec.catalog().map("providers")): Result {
         val p = providers.map(pid)
+        val shown = name(pid, p)
         val base = p.str("base_url").trimEnd('/')
         if (pid == "openrouter") return Picks.keyInfo(key, client, base).let {
-            Result(it.ok, if (!it.ok) it.error else if (it.hasCredits) "Key works." else "Key works. No credits: only free models will run.") }
+            Result(it.ok, if (!it.ok) it.error else if (it.hasCredits) "Key works." else "Key works. No credits: only free models will run.",
+                !it.ok && "rejected" in it.error) }
         if (base.isEmpty() || "$" in base) return Result(false, "This provider can't be tested from the phone.")
         val b = Request.Builder()
+        p.map("headers").forEach { (k, v) -> b.header(k, v.toString()) }
         when {
             // Sarvam's model list is public. An empty speech request is refused either way: 403 for a bad key, 400/422 for a good one.
             pid == "sarvam" -> b.url(base.removeSuffix("/v2") + "/speech-to-text").header("api-subscription-key", key).post(ByteArray(0).toRequestBody())
             p.str("kind") == "gemini" -> b.url("$base/models?pageSize=1").header("x-goog-api-key", key)
             p.str("kind") == "anthropic" -> b.url("$base/v1/models").header("x-api-key", key).header("anthropic-version", "2023-06-01")
-            else -> b.url("$base/models").header("Authorization", "Bearer $key")
+            // A provider of your own may need no key: then no Authorization is sent at all, not an empty one.
+            else -> b.url("$base/models").also { if (key.isNotEmpty()) it.header("Authorization", "Bearer $key") }
         }
         return try {
             client.newCall(b.build()).execute().use { r ->
                 when {
-                    r.code in listOf(401, 403) || (pid == "gemini" && r.code == 400) -> Result(false, "${name(pid)} refused this key.")
-                    r.isSuccessful || (pid == "sarvam" && r.code in listOf(400, 422)) -> Result(true, "Key works.")
+                    r.code in listOf(401, 403) || (pid == "gemini" && r.code == 400) ->
+                        Result(false, if (key.isEmpty()) "$shown refused the request; it may need a key." else "$shown refused this key.", true)
+                    r.isSuccessful || (pid == "sarvam" && r.code in listOf(400, 422)) ->
+                        Result(true, if (key.isEmpty()) "$shown answered." else "Key works.")
                     r.code == 402 -> Result(true, "Key works, but the account has no credits.")
-                    else -> Result(false, "${name(pid)} answered ${r.code}; try again later.")
+                    else -> Result(false, "$shown answered ${r.code}; try again later.")
                 }
             }
-        } catch (e: Exception) { Result(false, "Couldn't reach ${name(pid)} (${e.javaClass.simpleName}).") }
+        } catch (e: Exception) { Result(false, "Couldn't reach $shown (${e.javaClass.simpleName}).") }
     }
 }

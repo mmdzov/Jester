@@ -18,11 +18,15 @@ class SlotsTest {
         AgentConfig.load(user, keys = { if (it in keys) "k" else null })
 
     @Test fun discloseFallbacksWithoutReadingCredentialsOrPrintingEndpoints() {
-        val config = AgentConfig(mapOf("ollama" to mapOf("base_url" to "http://private.invalid")),
+        val config = AgentConfig(mapOf("ollama" to mapOf("base_url" to "http://private.invalid"),
+                "custom-token-harbor" to mapOf("label" to "Token Harbor", "base_url" to "https://secret.example.invalid/v1")),
             mapOf("planner" to listOf("ollama:private", "gemini:backup"), "chooser" to listOf("gemini:other"),
-                "chooser_vision" to listOf("openrouter:vision"), "grounder" to listOf("private-name:custom"),
+                "chooser_vision" to listOf("openrouter:vision"),
+                "grounder" to listOf("private-name:custom", "custom-token-harbor:model"),
                 "stt" to listOf("groq:audio")), keys = { error("No credentials needed") })
-        assertEquals("Google Gemini, OpenRouter, your configured server, another provider", Slots.screenDestinations(config))
+        // Your own provider is named by its label; its address and its raw id never appear.
+        assertEquals("Google Gemini, OpenRouter, your configured server, another provider, Token Harbor",
+            Slots.screenDestinations(config))
         assertTrue(Slots.screenDestinations(AgentConfig(emptyMap(), mapOf("planner" to listOf("bad")))).startsWith("Unable"))
         assertEquals("No screen models configured", Slots.screenDestinations(AgentConfig(emptyMap(), emptyMap())))
     }
@@ -91,6 +95,15 @@ class SlotsTest {
             server.enqueue(MockResponse().setBody("{}"))
             assertTrue(KeyCheck.test("groq", "k1", http, p("groq", "openai")).ok)
             server.takeRequest().let { assertEquals("GET", it.method); assertEquals("Bearer k1", it.getHeader("Authorization")) }
+            // A provider of your own: named by its label, a refused key says so, and no key sends no header.
+            val mine = mapOf("custom-token-harbor" to mapOf("label" to "Token Harbor", "kind" to "openai", "base_url" to base))
+            server.enqueue(MockResponse().setResponseCode(401))
+            val refused = KeyCheck.test("custom-token-harbor", "wrong", http, mine)
+            assertTrue(!refused.ok && refused.refused && refused.text == "Token Harbor refused this key.", refused.text)
+            server.takeRequest()
+            server.enqueue(MockResponse().setBody("{\"data\":[]}"))
+            assertTrue(KeyCheck.test("custom-token-harbor", "", http, mine).ok)
+            assertNull(server.takeRequest().getHeader("Authorization"))
         } finally { server.shutdown() }
     }
 }

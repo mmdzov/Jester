@@ -157,19 +157,26 @@ object Catalogue {
     private val NOT_CHAT = Regex("embed|rerank|moderation|guard|image|dall-e|veo|imagen|sora|\\btts\\b|-tts|playai|orpheus")
     private val SPEECH = Regex("whisper|transcri|\\basr\\b|-stt")
 
-    /** The models of another provider you saved a key for. Most lists carry only ids: what is unknown stays so. */
+    /**
+     * The models of another provider you saved a key for, or of a provider you added yourself. Most lists carry
+     * only ids; a richer OpenAI-compatible list (name, modalities, pricing) is read for what it says, and what
+     * it doesn't say stays unknown: no price or eyes are ever invented.
+     */
     private fun provider(cfg: AgentConfig, pid: String, client: OkHttpClient): List<CatModel> {
         val p = cfg.providers.getValue(pid)
         val base = p.str("base_url").trimEnd('/')
-        val key = cfg.keys(p.str("key_env")) ?: ""
+        val key = p.str("key_env").takeIf { it.isNotEmpty() }?.let { cfg.keys(it) } ?: ""
         val kind = p.str("kind", "openai")
+        val headers = p.map("headers").mapValues { it.value.toString() }
         val found = when (kind) {
-            "gemini" -> rows(get(client, "$base/models", mapOf("pageSize" to "200"), mapOf("x-goog-api-key" to key)))
+            "gemini" -> rows(get(client, "$base/models", mapOf("pageSize" to "200"), headers + mapOf("x-goog-api-key" to key)))
                 .filter { "generateContent" in it.strings("supportedGenerationMethods") }
                 .map { it + mapOf("id" to it.str("name").removePrefix("models/"), "name" to it["displayName"]) }
-            "anthropic" -> rows(get(client, "$base/v1/models", mapOf("limit" to "200"), mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")))
+            "anthropic" -> rows(get(client, "$base/v1/models", mapOf("limit" to "200"),
+                headers + mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")))
                 .map { it + ("name" to it["display_name"]) }
-            else -> rows(get(client, "$base/models", headers = mapOf("Authorization" to "Bearer $key")))
+            // No key, no Authorization header: a provider of your own may need none, and an empty one can be refused.
+            else -> rows(get(client, "$base/models", headers = if (key.isEmpty()) headers else headers + ("Authorization" to "Bearer $key")))
         }
         return found.mapNotNull { m ->
             val id = text(m["id"])
@@ -177,17 +184,31 @@ object Catalogue {
             if (id.isEmpty() || NOT_CHAT.containsMatchIn(low)) return@mapNotNull null
             val stt = SPEECH.containsMatchIn(low)
             val info = cfg.modelInfo(pid, id)
-            val (pin, pout) = info.priceFor()
-            CatModel(pid, id, text(m["name"]).ifEmpty { id }, KeyCheck.name(pid), if (stt) "stt" else "chat", text(m["description"]), number(m["created"])?.toLong() ?: 0,
+            val (knownIn, knownOut) = info.priceFor()
+            val pricing = m.map("pricing").filterKeys { it != "overrides" }.mapValues { number(it.value) }
+            val pricedIn = pricing["prompt"]; val pricedOut = pricing["completion"]
+            val varies = pricing.values.any { it != null && it < 0 }   // "-1": the price depends on what it picks
+            val free = !varies && (info.free || id.endsWith(":free") ||
+                (pricedIn != null && pricedOut != null && pricing.values.all { it == null || it == 0.0 }))
+            val sees = info.vision || m.map("architecture").strings("input_modalities").any { it == "image" || it == "vision" } ||
+                m.strings("input_modalities").any { it == "image" || it == "vision" } ||
+                m.strings("capabilities").any { it == "image" || it == "vision" }
+            val params = m.strings("supported_parameters")
+            CatModel(pid, id, text(m["name"]).ifEmpty { text(m["display_name"]) }.ifEmpty { id }, KeyCheck.name(pid, p),
+                if (stt) "stt" else "chat", text(m["description"]), number(m["created"])?.toLong() ?: 0,
                 listOf("inputTokenLimit", "context_window", "context_length").firstNotNullOfOrNull { number(m[it]) }?.toLong()?.takeIf { it > 0 },
-                priceIn = if (stt) null else pin?.div(1e6), priceOut = if (stt) null else pout?.div(1e6), free = info.free, vision = info.vision,
-                json = info.jsonMode || kind == "gemini")
+                text(m["expiration_date"]).take(10),
+                priceIn = if (stt || varies) null else if (free) 0.0 else pricedIn ?: knownIn?.div(1e6),
+                priceOut = if (stt || varies) null else if (free) 0.0 else pricedOut ?: knownOut?.div(1e6),
+                varies = varies, free = free, vision = sees,
+                json = info.jsonMode || kind == "gemini" || "response_format" in params || "structured_outputs" in params)
         }
     }
 
-    /** Providers besides OpenRouter whose models you can use: the ones with a saved key. */
+    /** Providers besides OpenRouter whose models you can use: the ones with a saved key, and your own, key or not. */
     internal fun others(cfg: AgentConfig): List<String> = cfg.providers.filter { (pid, p) -> pid != "openrouter" && pid != "ollama" && pid != "sarvam" &&
-        p.str("key_env").isNotEmpty() && !cfg.keys(p.str("key_env")).isNullOrEmpty() && "$" !in p.str("base_url") }.keys.toList()
+        p.str("base_url").isNotEmpty() && "$" !in p.str("base_url") &&
+        (CustomProviders.isCustom(pid) || (p.str("key_env").isNotEmpty() && !cfg.keys(p.str("key_env")).isNullOrEmpty())) }.keys.toList()
 
     /** Load every list again. A source that fails keeps its rows from [old]. [localServer]: you gave the address of one. */
     fun load(cfg: AgentConfig, client: OkHttpClient, old: CatList = CatList(), localServer: Boolean = false, now: Long = System.currentTimeMillis()): CatList {

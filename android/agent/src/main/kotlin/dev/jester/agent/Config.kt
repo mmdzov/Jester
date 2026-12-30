@@ -143,10 +143,10 @@ class AgentConfig(
 
     /** Build a provider client from the catalogue entry. Throws AuthError when its key is missing. */
     fun buildProvider(providerId: String, client: okhttp3.OkHttpClient? = null): Provider {
-        val p = providers[providerId] ?: throw ProviderError("unknown provider '$providerId'", providerId)
+        val p = providers[providerId] ?: throw ProviderError("unknown provider '${KeyCheck.name(providerId)}'", providerId)
         val keyEnv = p["key_env"] as? String
         val key = keyEnv?.let { keys(it) }?.ifEmpty { null }
-        if (keyEnv != null && key == null) throw AuthError("$providerId: no key (add $keyEnv in Settings)", providerId)
+        if (keyEnv != null && key == null) throw AuthError("${KeyCheck.name(providerId, p)}: no key (add it in Settings, under Providers)", providerId)
         val url = expandUrl(p.str("base_url"))
         val headers = p.map("headers").mapValues { it.value.toString() }
         val timeout = p.num("timeout_s") ?: limits.num("model_timeout_s") ?: 60.0

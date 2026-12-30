@@ -131,6 +131,75 @@ class CatalogueTest {
         assertEquals("the key was refused", Catalogue.load(bad, OkHttpClient()).problems["groq"])
     }
 
+    @Test fun yourOwnProvidersAreListedWithOrWithoutAKey() {
+        val server = MockWebServer()
+        val seen = CopyOnWriteArrayList<RecordedRequest>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seen += request
+                return when (request.requestUrl!!.encodedPath) {
+                    "/harbor/models" -> MockResponse().setBody(Json.write(mapOf("data" to listOf(
+                        mapOf("id" to "vision-1", "name" to "Vision One", "description" to "Sees.", "context_length" to 128000,
+                            "architecture" to mapOf("input_modalities" to listOf("text", "image")),
+                            "supported_parameters" to listOf("response_format"),
+                            "pricing" to mapOf("prompt" to "0.000001", "completion" to 0.000002)),
+                        mapOf("id" to "plain-1", "display_name" to "Plain One", "context_window" to 32000,
+                            "capabilities" to listOf("vision"), "supported_parameters" to listOf("structured_outputs"),
+                            "pricing" to mapOf("prompt" to "0", "completion" to "0")),
+                        mapOf("id" to "mystery-1"),
+                        mapOf("id" to "free-1:free"),
+                        mapOf("id" to "embed-1"),
+                        mapOf("id" to "whisper-1"),
+                    ))))
+                    "/free/models" -> MockResponse().setBody("""{"data":[{"id":"local-chat"}]}""")
+                    else -> MockResponse().setBody("""{"data":[]}""")   // OpenRouter's lists, empty here
+                }
+            }
+        }
+        server.start()
+        try {
+            fun url(path: String) = server.url(path).toString().trimEnd('/')
+            val cfg = AgentConfig.load(mapOf("providers" to mapOf(
+                "openrouter" to mapOf("base_url" to url("/v1")),
+                "custom-token-harbor" to mapOf("label" to "Token Harbor", "kind" to "openai",
+                    "base_url" to url("/harbor"), "key_env" to "JESTER_TOKEN_HARBOR_API_KEY"),
+                "custom-free-server" to mapOf("label" to "Free Server", "kind" to "openai", "base_url" to url("/free")))),
+                keys = { if (it == "JESTER_TOKEN_HARBOR_API_KEY") "fake-key" else null })
+            val got = Catalogue.load(cfg, OkHttpClient())
+            assertTrue(got.problems.isEmpty(), got.problems.toString())
+
+            val vision = got["custom-token-harbor:vision-1"]!!
+            assertEquals(listOf("Vision One", "Token Harbor", "Sees."), listOf(vision.name, vision.maker, vision.description))
+            assertEquals(128000L, vision.context)
+            assertTrue(vision.vision && vision.json && !vision.free)
+            assertEquals(0.000001, vision.priceIn!!, 1e-12)
+            assertEquals(0.000002, vision.priceOut!!, 1e-12)
+
+            val plain = got["custom-token-harbor:plain-1"]!!
+            assertEquals("Plain One", plain.name)
+            assertEquals(32000L, plain.context)
+            assertTrue(plain.vision && plain.json && plain.free)   // all-zero pricing
+            assertEquals(0.0, plain.priceIn)
+
+            val mystery = got["custom-token-harbor:mystery-1"]!!
+            assertFalse(mystery.vision || mystery.json || mystery.free)   // unknown stays unknown
+            assertNull(mystery.priceIn); assertNull(mystery.priceOut); assertNull(mystery.context)
+
+            assertTrue(got["custom-token-harbor:free-1:free"]!!.free)
+            assertNull(got["custom-token-harbor:embed-1"])                // not a chat model
+            assertEquals("stt", got["custom-token-harbor:whisper-1"]!!.kind)
+
+            val keyless = got["custom-free-server:local-chat"]!!
+            assertEquals("Free Server", keyless.maker)
+            assertFalse(CatList(got.models).lacks(cfg))
+
+            val harbor = seen.single { it.requestUrl!!.encodedPath == "/harbor/models" }
+            assertEquals("Bearer fake-key", harbor.getHeader("Authorization"))
+            val free = seen.single { it.requestUrl!!.encodedPath == "/free/models" }
+            assertNull(free.getHeader("Authorization"))   // no key: no header at all
+        } finally { server.shutdown() }
+    }
+
     // ------------------------------------------------------------------ choosing
 
     private fun of(ref: String) = models.first { it.ref == "openrouter:$ref" }
