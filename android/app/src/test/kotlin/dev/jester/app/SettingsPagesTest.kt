@@ -93,9 +93,10 @@ class SettingsPagesTest {
         show("providers") { SettingsScreen(start = "providers") {} }
         assertTrue("Your own provider" in words())
         tap("Add your own provider")
+        settle(1000)
         val w = words()
         for (label in listOf("Add a custom OpenAI-compatible provider", "Name", "Base URL", "API key (optional)", "Save provider"))
-            assertTrue(label, label in w)
+            assertTrue("$label not in $w", label in w)
     }
 
     @Test fun aTapSavesAndResetPutsItBack() {
