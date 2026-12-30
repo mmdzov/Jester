@@ -3,6 +3,15 @@
 What changed in each version of Jester, newest first. Downloads are on the
 [Releases page](https://github.com/Projectmonetspace/Jester/releases).
 
+## 0.10.1 (2026-12-30) — mmdzov fork
+
+Android can now use your own OpenAI-compatible provider: **Settings → Providers → Your own
+provider**, give it a name, a base URL (for example `https://api.example.com/v1`) and an API
+key. The key is tested against the provider before it is saved and stays encrypted on the
+phone; the provider's models then appear in **Settings → Models**. This fork's Android
+releases are signed with the fork's own permanent key, so updates install over earlier fork
+versions (the first install replaces the original app and its settings).
+
 ## [0.10.0](https://github.com/Projectmonetspace/Jester/releases/tag/v0.10.0) (2026-12-29)
 
 Jester can split more public comparisons without a special command. Enable Swarm and automatic research in **Tools → Parallel tasks** on a supported computer. Try “Compare Jester and OpenUltron”. Workers share browser sign-ins and extra calls can cost more. Economy mode limits new background work. Pentium and Celeron PCs keep single-task operation.

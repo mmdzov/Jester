@@ -61,6 +61,7 @@ import dev.jester.agent.CatModel
 import dev.jester.agent.CatShown
 import dev.jester.agent.CatView
 import dev.jester.agent.Catalogue
+import dev.jester.agent.CustomProviders
 import dev.jester.agent.KeyCheck
 import dev.jester.agent.Picks
 import dev.jester.agent.Pointing
@@ -83,20 +84,39 @@ internal object ModelLists {
     val loading = MutableStateFlow(false)
     private val client by lazy { OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build() }
     internal val file get() = File(JesterApp.instance.filesDir, "models.json")
+    @Volatile private var generation = 0   // bumped by forget(): a load that started before it must not bring the old list back
+
+    /**
+     * A provider or a key changed: the list on the phone no longer says what you can use, so it goes, file and
+     * all. The next load (the caller starts one, or opening Models does) asks the providers again.
+     */
+    fun forget() {
+        generation++
+        list.value = CatList()
+        runCatching { file.delete() }
+    }
 
     suspend fun load(again: Boolean = false) {
         if (!loading.compareAndSet(false, true)) return
         try {
-            withContext(Dispatchers.IO) {
-                val app = JesterApp.instance
-                if (list.value.models.isEmpty()) list.value = Catalogue.read(file)
-                val cfg = app.prefs.agentConfig(app.keys)
-                val server = app.prefs.localServer.isNotEmpty()
-                if (again || list.value.stale() || list.value.lacks(cfg, server)) {
-                    val new = Catalogue.load(cfg, client, list.value, server)
-                    list.value = new
-                    if (new.models.isNotEmpty()) runCatching { Catalogue.save(new, file) }
+            // A forget() during the load (a provider changed under it) discards that load and asks again with the
+            // new settings, instead of leaving the list empty until somebody opens Models.
+            while (true) {
+                val mine = generation
+                withContext(Dispatchers.IO) {
+                    val app = JesterApp.instance
+                    if (list.value.models.isEmpty() && mine == generation) list.value = Catalogue.read(file)
+                    val cfg = app.prefs.agentConfig(app.keys)
+                    val server = app.prefs.localServer.isNotEmpty()
+                    if (again || list.value.stale() || list.value.lacks(cfg, server)) {
+                        val new = Catalogue.load(cfg, client, list.value, server)
+                        if (mine == generation) {
+                            list.value = new
+                            if (new.models.isNotEmpty()) runCatching { Catalogue.save(new, file) }
+                        }
+                    }
                 }
+                if (mine == generation) break
             }
         } finally { loading.value = false }
     }
@@ -105,7 +125,7 @@ internal object ModelLists {
     fun missing(cfg: AgentConfig, ref: String): String = ref.substringBefore(":").let { pid -> when {
         pid == "ollama" && JesterApp.instance.prefs.localServer.isEmpty() -> "no server of your own is set up"
         Slots.keySaved(cfg, ref) -> ""
-        else -> "no ${KeyCheck.name(pid)} key" } }
+        else -> "no ${KeyCheck.name(pid, cfg.providers[pid])} key" } }
 
     fun name(cfg: AgentConfig, ref: String): String = Slots.resolved(cfg, ref).let { r -> list.value[r]?.name ?: Slots.display(r) }
 }
@@ -261,7 +281,7 @@ internal fun ModelList(slot: String, voice: () -> Unit = {}, back: () -> Unit) {
                     Catalogue.SORTS.filterKeys { slot != "stt" || it in setOf("cost", "popularity", "newest", "name") }.forEach { (id, label) ->
                         Pill(label + if (sort == id) (if (reverse) " ↑" else " ↓") else "", sort == id) { if (sort == id) reverse = !reverse else { sort = id; reverse = false } } }
                 }
-                if (s != null) Counted(s, list, loading) { chips = chips - it }
+                if (s != null) Counted(s, list, loading, cfg) { chips = chips - it }
             }
             items(shown?.models.orEmpty(), key = { it.ref }) { m ->
                 Column(Modifier.fillMaxWidth()) {
@@ -270,7 +290,10 @@ internal fun ModelList(slot: String, voice: () -> Unit = {}, back: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(m.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                             if (at >= 0) Text(if (at == 0) "✓ ${Slots.TITLES[slot]}" else "✓ Fallback $at", fontSize = 13.sp, color = JColors.ok)
-                            Text((listOf(m.maker.ifEmpty { m.provider } + if (m.provider == "openrouter" || m.local) "" else " (your key)") + Catalogue.badges(m)).joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = JColors.support)
+                            // Your own provider is already named by its label; "(your key)" would also be wrong when it needs none.
+                            Text((listOf(m.maker.ifEmpty { KeyCheck.name(m.provider, cfg.providers[m.provider]) } +
+                                if (m.provider == "openrouter" || m.local || CustomProviders.isCustom(m.provider)) "" else " (your key)") +
+                                Catalogue.badges(m)).joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = JColors.support)
                             Text(if (slot == "stt") Catalogue.costText(m) else listOf(Catalogue.costText(m), "intelligence ${Catalogue.intelligenceText(m)}",
                                 Catalogue.speedText(m, speeds[m.ref.removePrefix("openrouter:")])).joinToString(" · "), fontSize = 13.sp, lineHeight = 17.sp, color = JColors.nav)
                         }
@@ -329,12 +352,12 @@ private fun Order(slot: String, chain: List<String>, name: (String) -> String, s
 
 /** How many there are, how old the list is, and what hides the rest. */
 @Composable
-private fun Counted(s: CatShown, list: CatList, loading: Boolean, drop: (String) -> Unit) {
+private fun Counted(s: CatShown, list: CatList, loading: Boolean, cfg: AgentConfig, drop: (String) -> Unit) {
     val n = s.models.size
     Text(when { list.models.isEmpty() -> if (loading) "Loading the models…" else "The list couldn't be loaded. Check your connection, then tap Refresh."
         n == 0 -> "No model matches."
         else -> "$n model${if (n == 1) "" else "s"} · list of ${Catalogue.day(list.fetchedAt)}" }, Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 17.sp, color = JColors.support)
-    list.problems.forEach { (pid, why) -> Text("${if (pid == "ollama") "Your own server" else KeyCheck.name(pid)}: $why", fontSize = 13.sp, lineHeight = 17.sp, color = JColors.warn) }
+    list.problems.forEach { (pid, why) -> Text("${if (pid == "ollama") "Your own server" else KeyCheck.name(pid, cfg.providers[pid])}: $why", fontSize = 13.sp, lineHeight = 17.sp, color = JColors.warn) }
     if (s.note.isNotEmpty()) Text(s.note, fontSize = 13.sp, lineHeight = 17.sp, color = JColors.support)
     if (n > 0 && s.hidden > 0) TextButton(onClick = { drop("sees") }) { Text("${s.hidden} hidden: can't see the screen. Show all") }
     else if (n == 0 && s.drop.isNotEmpty()) TextButton(onClick = { drop(s.drop) }) { Text("Turn off “${Catalogue.CHIPS[s.drop]}” to see ${s.dropGives}") }
@@ -354,7 +377,7 @@ private fun Details(slot: String, cfg: AgentConfig, m: CatModel, chain: List<Str
             if (m.expires.isNotEmpty()) "Retires on ${m.expires}" else null).joinToString(" · "), fontSize = 13.sp, lineHeight = 18.sp, color = JColors.support) }
         if (m.kind == "chat" && !m.vision && slot != "stt") Text("It reads the app's list of buttons and text instead of screenshots. Apps that don't offer that list are harder for it.", fontSize = 13.sp, lineHeight = 17.sp, color = JColors.support)
         val key = Slots.keySaved(cfg, m.ref)
-        val why = Slots.accepts(cfg, slot, m).ifEmpty { if (key) "" else "Add ${KeyCheck.name(m.provider).let { if (it.first() in "AEIOU") "an $it" else "a $it" }} key on the Providers page to use it." }
+        val why = Slots.accepts(cfg, slot, m).ifEmpty { if (key) "" else "Add ${KeyCheck.name(m.provider, cfg.providers[m.provider]).let { if (it.first() in "AEIOU") "an $it" else "a $it" }} key on the Providers page to use it." }
         val job = Slots.TITLES.getValue(slot).lowercase()
         val first = chain.firstOrNull()?.let { Slots.resolved(cfg, it) } == m.ref
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

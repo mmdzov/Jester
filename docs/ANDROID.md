@@ -71,6 +71,10 @@ deletes their saved keys).
      now or later in Settings → *Models*. There, each job (clicker, planner, pixel finder, voice) opens the full list, with search,
      filters and a speed test ([more](SETUP.md)).
    - **A Gemini key** (free tier) sets Gemini Flash for planning and for finding things on the screen.
+   - **Your own provider:** any service or server with an OpenAI-compatible API. In Settings → *Providers* →
+     *Your own provider*, tap *Add your own provider* and give it a name, its base URL
+     (e.g. `https://api.example.com/v1`) and its API key if it needs one. Jester asks it for its model list
+     before saving; then choose its models for the planner and the other jobs in Settings → *Models*.
    - **Local, $0:** run Ollama or LM Studio on your computer, enter its address in Settings → *Local model
      server* (e.g. `http://192.168.1.20:11434/v1`), and choose *local-free*.
 

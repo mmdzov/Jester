@@ -3,6 +3,8 @@ package dev.jester.app
 import android.content.Context
 import dev.jester.agent.AgentConfig
 import dev.jester.agent.CatList
+import dev.jester.agent.CustomProvider
+import dev.jester.agent.CustomProviders
 import dev.jester.agent.JesterSettings
 import dev.jester.agent.Json
 import dev.jester.agent.Schedules
@@ -90,6 +92,71 @@ class Prefs(context: Context) {
     var localServer: String
         get() = p.getString("local_server", "")!!
         set(v) = p.edit().putString("local_server", v.trim()).apply()
+
+    // ------------------------------------------------------------------ your own OpenAI-compatible providers
+
+    /**
+     * Providers you added yourself. Only the name, the address and whether a key exists are kept here, in the
+     * plain settings; the key itself lives in [Keys], encrypted, under the provider's own name.
+     */
+    fun customProviders(): List<CustomProvider> =
+        Json.parseOrNull(p.getString("custom_providers", "[]")!!).asList().orEmpty()
+            .mapNotNull { it.asMap()?.let(CustomProvider::fromMap) }
+            .distinctBy { it.id }
+
+    fun customProvider(id: String): CustomProvider? = customProviders().firstOrNull { it.id == id }
+
+    private fun saveCustomProviders(list: List<CustomProvider>) =
+        p.edit().putString("custom_providers", Json.write(list.map { it.toMap() })).apply()
+
+    /** Add one of your own. Throws with the words to show when the name or the address can't be used. */
+    fun addCustomProvider(name: String, url: String, key: String, keys: Keys): CustomProvider {
+        val mine = customProviders()
+        val provider = CustomProvider(CustomProviders.newId(name, mine.map { it.id }.toSet()),
+            CustomProviders.cleanName(name), CustomProviders.checkUrl(url), key.isNotBlank())
+        if (key.isNotBlank()) keys.set(provider.keyEnv, key)
+        saveCustomProviders(mine + provider)
+        return provider
+    }
+
+    /**
+     * Change one of yours. The id never changes, so the jobs using its models keep them. [newKey]: null keeps
+     * the saved key, "" removes it, anything else replaces it.
+     */
+    fun updateCustomProvider(id: String, name: String, url: String, newKey: String?, keys: Keys): CustomProvider {
+        val mine = customProviders()
+        val old = mine.firstOrNull { it.id == id } ?: throw IllegalArgumentException("That provider is already gone.")
+        val clean = CustomProviders.cleanName(name)
+        if (clean.isEmpty()) throw IllegalArgumentException("Give the provider a name.")
+        val provider = old.copy(label = clean, baseUrl = CustomProviders.checkUrl(url),
+            hasKey = when { newKey == null -> old.hasKey; newKey.isBlank() -> false; else -> true })
+        when { newKey == null -> Unit; newKey.isBlank() -> keys.remove(old.keyEnv); else -> keys.set(old.keyEnv, newKey) }
+        saveCustomProviders(mine.map { if (it.id == id) provider else it })
+        if (provider.baseUrl != old.baseUrl) {
+            // A different service behind the same id: what was remembered about the old one's models no longer holds.
+            p.edit().putString("model_facts", Json.write(kept.filterKeys { !it.startsWith("$id:") })).apply()
+            points = points.filterKeys { !it.startsWith("$id:") }
+        }
+        return provider
+    }
+
+    /**
+     * Forget one of yours, its key, and every place its models were chosen: the jobs' chains, the favourites,
+     * the chains written by hand, and what was remembered about its models. A job left with nothing falls
+     * back to the preset, as if its models had never been chosen there.
+     */
+    fun removeCustomProvider(id: String, keys: Keys) {
+        val provider = customProvider(id) ?: return
+        saveCustomProviders(customProviders().filter { it.id != id })
+        keys.remove(provider.keyEnv)
+        fun without(refs: List<String>) = refs.filter { !it.startsWith("$id:") }
+        SLOTS.forEach { slot -> chainOf(slot).let { if (without(it) != it) setChain(slot, without(it)) } }
+        favourites = favourites.filter { !it.startsWith("$id:") }.toSet()
+        plannerChain = without(plannerChain.split(",").map { it.trim() }.filter { it.isNotEmpty() }).joinToString(", ")
+        grounderChain = without(grounderChain.split(",").map { it.trim() }.filter { it.isNotEmpty() }).joinToString(", ")
+        p.edit().putString("model_facts", Json.write(kept.filterKeys { !it.startsWith("$id:") })).apply()
+        points = points.filterKeys { !it.startsWith("$id:") }
+    }
 
     var maxSteps: Int
         get() = p.getInt("max_steps", 40)
@@ -286,7 +353,11 @@ class Prefs(context: Context) {
         val plain by lazy { AgentConfig.load(emptyMap(), profile, modelCache = facts) }
         val roles = Slots.roles(SLOTS.associateWith { chainOf(it) }) { ref -> AgentConfig.splitRef(ref).let { (p, m) -> plain.modelInfo(p, m).vision } }
         if (roles.isNotEmpty()) user["roles"] = roles
-        if (localServer.isNotEmpty()) user["providers"] = mapOf("ollama" to mapOf("base_url" to localServer))
+        // Your own providers and the local server sit side by side; neither replaces the other.
+        val providers = linkedMapOf<String, Any?>()
+        customProviders().forEach { providers[it.id] = it.configMap() }
+        if (localServer.isNotEmpty()) providers["ollama"] = mapOf("base_url" to localServer)
+        if (providers.isNotEmpty()) user["providers"] = providers
         return AgentConfig.load(user, profile, modelCache = facts, keys = keys::get)
     }
 
